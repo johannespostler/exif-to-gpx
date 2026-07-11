@@ -1,0 +1,64 @@
+# exif-to-gpx
+
+A Go CLI that reads a directory of geotagged photos, extracts their GPS
+coordinates from EXIF, and writes a GPX file containing:
+
+- **a waypoint (`<wpt>`) per photo** — a map marker named after the file, with
+  the file path in the comment/description;
+- **a track (`<trk>`)** connecting the photos in capture-time order, drawn one
+  of three ways.
+
+## Track modes (`--mode`)
+
+| Mode | Description |
+| --- | --- |
+| `street` *(default)* | Snap the path to the OSM street network via an [OSRM](https://project-osrm.org) server. Falls back to straight segments if routing fails. |
+| `flight` | Great-circle arcs between photos — for flights, boats, or any point-to-point travel not on roads. |
+| `straight` | Direct segments between photos. No network calls. |
+
+## Usage
+
+```sh
+exif-to-gpx [flags] <image-dir>
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--output` | `track.gpx` | Output GPX file path. |
+| `--mode` | `street` | `street` \| `flight` \| `straight`. |
+| `--profile` | `walking` | `walking` \| `cycling` \| `driving` (street mode). |
+| `--recursive` | `true` | Scan subdirectories. Pass `--recursive=false` for top-level only. |
+| `--osrm-url` | `https://router.project-osrm.org` | OSRM server base URL. |
+
+### Examples
+
+```sh
+# Walking tour, street-routed, into tour.gpx
+exif-to-gpx --output tour.gpx ./photos
+
+# A flight, no roads
+exif-to-gpx --mode flight ./trip
+
+# Offline, straight lines only
+exif-to-gpx --mode straight ./photos
+```
+
+## Notes & limitations
+
+- **Formats:** JPEG and TIFF only (pure-Go EXIF, no external dependencies).
+  HEIC/RAW are not supported.
+- **Ordering:** photos are sorted by EXIF `DateTimeOriginal`; photos without a
+  timestamp fall back to filename order (a warning is printed).
+- **No GPS / Null Island:** photos without coordinates — or at exactly `(0,0)` —
+  are skipped with a warning. A run with zero geotagged photos is an error.
+- **OSRM public demo:** `router.project-osrm.org` only has the **driving**
+  profile loaded, so `walking`/`cycling` route as driving there. For real
+  foot/bike routing, point `--osrm-url` at a self-hosted OSRM instance. The
+  public demo has no SLA and rate-limits heavy use.
+
+## Development
+
+```sh
+go build ./...
+go test ./...
+```
