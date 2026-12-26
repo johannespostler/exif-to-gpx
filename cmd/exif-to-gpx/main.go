@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 
 	"github.com/johannespostler/exif-to-gpx/internal/exifgps"
@@ -56,7 +57,10 @@ func run() error {
 		profile   = flag.String("profile", "walking", "routing profile: walking | cycling | driving")
 		recursive = flag.Bool("recursive", true, "scan subdirectories")
 		osrmURL   = flag.String("osrm-url", "https://router.project-osrm.org", "OSRM server base URL")
+		hops      hopFlags
 	)
+	flag.Var(&hops, "hop-mode", "use another mode for part of the trip: MODE,START,END with camera-clock\n"+
+		"times, e.g. flight,2024-06-01T14:00,16:30 (repeatable)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: exif-to-gpx [flags] <image-dir>\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -78,6 +82,9 @@ func run() error {
 		dir = positional[0]
 	}
 
+	if !validModes[*mode] {
+		return fmt.Errorf("invalid --mode %q (want street, flight, or straight)", *mode)
+	}
 	if _, ok := osrmProfiles[*profile]; !ok {
 		return fmt.Errorf("invalid --profile %q (want walking, cycling, or driving)", *profile)
 	}
@@ -117,13 +124,27 @@ func run() error {
 		return a.Path < b.Path
 	})
 
-	// 4. Build the track polyline according to the chosen mode.
+	// 4. Build the track polyline: the chosen mode, except where a hop applies.
 	points := make([]route.Point, len(photos))
 	for i, p := range photos {
 		points[i] = route.Point{Lat: p.Lat, Lon: p.Lon}
 	}
 
-	track, err := buildTrack(*mode, *osrmURL, osrmProfiles[*profile], points)
+	modes, matched := legModes(photos, *mode, hops)
+	for i, h := range hops {
+		if matched[i] == 0 {
+			fmt.Fprintf(os.Stderr, "warn: --hop-mode %s %s to %s matched no part of the track\n",
+				h.mode, h.start.Format("2006-01-02 15:04:05"), h.end.Format("2006-01-02 15:04:05"))
+		}
+	}
+	for i := 0; i < len(modes); i = runEnd(modes, i) {
+		if modes[i] != *mode {
+			fmt.Printf("hop: %s from %s to %s\n",
+				modes[i], filepath.Base(photos[i].Path), filepath.Base(photos[runEnd(modes, i)].Path))
+		}
+	}
+
+	track, err := buildTrack(modes, *osrmURL, osrmProfiles[*profile], points)
 	if err != nil {
 		return err
 	}
@@ -139,7 +160,41 @@ func run() error {
 	return nil
 }
 
-func buildTrack(mode, osrmURL, osrmProfile string, points []route.Point) ([]route.Point, error) {
+// runEnd returns the index one past the run of equal modes starting at i. As
+// leg i joins points i and i+1, it is also the index of the run's last point.
+func runEnd(modes []string, i int) int {
+	j := i
+	for j < len(modes) && modes[j] == modes[i] {
+		j++
+	}
+	return j
+}
+
+// buildTrack routes each run of consecutive legs that share a mode and joins
+// the results into one polyline. modes[i] is the mode of the leg from
+// points[i] to points[i+1].
+func buildTrack(modes []string, osrmURL, osrmProfile string, points []route.Point) ([]route.Point, error) {
+	if len(modes) == 0 {
+		return append([]route.Point(nil), points...), nil
+	}
+	var track []route.Point
+	for i := 0; i < len(modes); {
+		j := runEnd(modes, i)
+		run, err := routeRun(modes[i], osrmURL, osrmProfile, points[i:j+1])
+		if err != nil {
+			return nil, err
+		}
+		// Each run starts at the photo the previous one ended on.
+		if len(track) > 0 && len(run) > 0 {
+			run = run[1:]
+		}
+		track = append(track, run...)
+		i = j
+	}
+	return track, nil
+}
+
+func routeRun(mode, osrmURL, osrmProfile string, points []route.Point) ([]route.Point, error) {
 	ctx := context.Background()
 	switch mode {
 	case "straight":
@@ -156,6 +211,6 @@ func buildTrack(mode, osrmURL, osrmProfile string, points []route.Point) ([]rout
 		}
 		return track, nil
 	default:
-		return nil, fmt.Errorf("invalid --mode %q (want street, flight, or straight)", mode)
+		return nil, fmt.Errorf("invalid mode %q (want street, flight, or straight)", mode)
 	}
 }
